@@ -1,6 +1,7 @@
 <script setup>
 import { useNotify } from "@pieda/core";
 import liff from "@line/liff";
+import DefaultImgAsset from "@/assets/img/800x400.png";
 
 const props = defineProps({
     show: Boolean,
@@ -12,6 +13,9 @@ const props = defineProps({
 const emit = defineEmits(["close"]);
 
 const $notify = useNotify();
+
+// 將本地資源路徑轉為完整的 HTTPS 網址，供 LINE 抓取預設封面
+const DefaultImg = new URL(DefaultImgAsset, window.location.origin).href;
 
 // 複製純文字
 const copyInviteLink = async () => {
@@ -42,7 +46,7 @@ const shareToLine = async () => {
             const validCoverUrl =
                 props.coverUrl && String(props.coverUrl).startsWith("https://")
                     ? props.coverUrl
-                    : "https://via.placeholder.com/800x400/508974/FFFFFF?text=Join+Group";
+                    : DefaultImg;
 
             await liffInstance.shareTargetPicker([
                 {
@@ -139,8 +143,10 @@ const fallbackShare = () => {
 <template>
     <div
         v-if="show"
-        class="tw:fixed tw:inset-0 tw:bg-black/50 tw:z-1000 tw:flex tw:items-end tw:justify-center tw:animate-fade-in"
+        class="tw:fixed tw:inset-0 tw:top-0 tw:left-0 tw:right-0 tw:bottom-0 tw:h-screen tw:bg-black/50 tw:z-1000 tw:flex tw:items-end tw:justify-center tw:animate-fade-in"
         @click.self="$emit('close')"
+        @touchmove.prevent
+        @wheel.prevent
     >
         <div
             class="tw:bg-white tw:w-full tw:max-w-md tw:rounded-t-3xl tw:p-6 tw:shadow-xl tw:animate-slide-up"

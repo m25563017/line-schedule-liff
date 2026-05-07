@@ -15,6 +15,12 @@ import {
     setGuestVirtualMemberId,
     resolveGuestVirtualMemberId,
 } from "../utils/guestView";
+import FLEX_HERO_PLACEHOLDER_ASSET from "@/assets/img/800x400.png";
+import FLEX_AVATAR_PLACEHOLDER_ASSET from "@/assets/img/80x80.png";
+
+// 將本地打包後的相對路徑，結合當前網站的網域，轉換成完整的 HTTPS 絕對網址
+const FLEX_HERO_PLACEHOLDER = new URL(FLEX_HERO_PLACEHOLDER_ASSET, window.location.origin).href;
+const FLEX_AVATAR_PLACEHOLDER = new URL(FLEX_AVATAR_PLACEHOLDER_ASSET, window.location.origin).href;
 
 const route = useRoute();
 const userProfile = inject("userProfile");
@@ -335,10 +341,6 @@ function getFinalizedText() {
 }
 
 /** 與 InviteModal 相同；LINE Flex 圖片須為可公開的 HTTPS */
-const FLEX_HERO_PLACEHOLDER =
-    "https://via.placeholder.com/800x400/508974/FFFFFF?text=Event";
-const FLEX_AVATAR_PLACEHOLDER =
-    "https://via.placeholder.com/80x80/508974/FFFFFF?text=U";
 
 /** 參考付款卡版型：主按鈕與裝飾條 */
 const FLEX_SHARE_GREEN = "#58C48E";
@@ -1057,6 +1059,12 @@ const saveChanges = async () => {
 @keyframes slideUp {
     from {
         transform: translateY(100%);
+    }
+    to {
+        transform: translateY(0);
+    }
+}
+</style>
     }
     to {
         transform: translateY(0);

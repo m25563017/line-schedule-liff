@@ -16,6 +16,7 @@ import {
     getDownloadURL,
 } from "firebase/storage";
 import { useNotify } from "@pieda/core";
+import DefaultMemberImg from "@/assets/img/80x80.png";
 
 const route = useRoute();
 const router = useRouter();
@@ -399,10 +400,7 @@ const handleDeleteGroup = async () => {
                             class="tw:flex tw:items-center tw:gap-3 tw:bg-white tw:p-2 tw:rounded-lg tw:border"
                         >
                             <img
-                                :src="
-                                    member.pictureUrl ||
-                                    'https://via.placeholder.com/40?text=V'
-                                "
+                                :src="member.pictureUrl || DefaultMemberImg"
                                 class="tw:w-8 tw:h-8 tw:rounded-full tw:bg-gray-200 tw:object-cover"
                             />
                             <div

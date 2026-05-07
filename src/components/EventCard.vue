@@ -1,5 +1,6 @@
 <script setup>
 import { computed } from "vue";
+import DefaultMemberImg from "@/assets/img/80x80.png";
 
 const props = defineProps({
     event: { type: Object, required: true },
@@ -66,10 +67,7 @@ const creator = computed(() => {
             <div class="tw:text-xs tw:text-gray-500 tw:space-y-1.5 tw:w-full">
                 <div class="tw:flex tw:items-center tw:gap-1.5 tw:w-full">
                     <img
-                        :src="
-                            creator.pictureUrl ||
-                            'https://via.placeholder.com/40'
-                        "
+                        :src="creator.pictureUrl || DefaultMemberImg"
                         class="tw:w-4 tw:h-4 tw:rounded-full tw:object-cover tw:border tw:border-gray-200"
                     />
                     <span>{{ creator.displayName || "未知成員" }} 發起</span>

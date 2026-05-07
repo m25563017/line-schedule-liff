@@ -1,4 +1,5 @@
 <script setup>
+import DefaultMemberImg from "@/assets/img/80x80.png";
 defineProps({
     member: { type: Object, required: true },
 });
@@ -10,9 +11,7 @@ defineProps({
             class="tw:w-10 tw:h-10 tw:rounded-full tw:bg-gray-200 tw:animate-pulse tw:relative tw:overflow-hidden tw:shrink-0 tw:border tw:border-gray-200"
         >
             <img
-                :src="
-                    member.pictureUrl || 'https://via.placeholder.com/40?text=V'
-                "
+                :src="member.pictureUrl || DefaultMemberImg"
                 class="tw:absolute tw:inset-0 tw:w-full tw:h-full tw:object-cover tw:opacity-0 tw:transition-opacity tw:duration-300"
                 @load="
                     $event.target.classList.remove('tw:opacity-0');

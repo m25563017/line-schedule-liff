@@ -10,6 +10,8 @@ lerna-debug.log*
 node_modules
 dist
 dist-ssr
+skills
+CLAUDE.md
 *.local
 
 # Editor directories and files
