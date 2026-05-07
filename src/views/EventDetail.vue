@@ -15,6 +15,10 @@ import {
     setGuestVirtualMemberId,
     resolveGuestVirtualMemberId,
 } from "../utils/guestView";
+import {
+    callRemindPendingUsers,
+    callNotifyEventFinalized,
+} from "../utils/functions";
 import FLEX_HERO_PLACEHOLDER_ASSET from "@/assets/img/800x400.png";
 import FLEX_AVATAR_PLACEHOLDER_ASSET from "@/assets/img/80x80.png";
 
@@ -159,7 +163,7 @@ const respondedUsers = computed(() =>
 // 未填寫名單
 const pendingUsers = computed(() =>
     Object.keys(memberMap.value)
-        .filter((uid) => !(availabilities.value[uid] || []).length > 0)
+        .filter((uid) => (availabilities.value[uid] || []).length === 0)
         .map((uid) => memberMap.value[uid]),
 );
 
@@ -311,6 +315,13 @@ const confirmFinalDate = async (payload) => {
             target: { type: "event", id: eventId, title: event.value?.title },
             meta: { finalDate: date, finalTime: time || "" },
         });
+
+        // 靜默推播定案通知給所有成員的 LINE DM（失敗不影響主流程）
+        callNotifyEventFinalized({
+            userId: userProfile.value?.userId,
+            groupId,
+            eventId,
+        }).catch((e) => console.warn("定案通知推播失敗", e));
     } catch (e) {
         $notify.alert({
             title: "系統通知",
@@ -544,6 +555,14 @@ async function copyToClipboard(text, successMessage) {
 }
 
 async function shareRemindToLine() {
+    // 靜默推播催填通知給各待填成員的 LINE DM（失敗不影響主流程）
+    if (userProfile.value?.userId) {
+        callRemindPendingUsers({
+            userId: userProfile.value.userId,
+            groupId,
+            eventId,
+        }).catch((e) => console.warn("催填推播失敗", e));
+    }
     const text = getRemindText();
     try {
         const sent = await shareViaLineShareTargetPicker([

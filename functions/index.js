@@ -99,7 +99,7 @@ function createRemindFillFlex(eventTitle, groupId, eventId) {
                 layout: "vertical",
                 contents: [
                     { type: "text", text: "共編排程 提醒", weight: "bold", size: "sm", color: "#1DB446" },
-                    { type: "text", text: eventTitle, weight: "bold", size: "xl", margin: "md" },
+                    { type: "text", text: eventTitle, weight: "bold", size: "xl", margin: "md", wrap: true },
                     { type: "text", text: "主揪提醒你填寫有空的日期，點下方按鈕前往填寫。", wrap: true, color: "#666666", size: "sm", margin: "md" },
                 ],
             },
@@ -131,7 +131,7 @@ function createFinalizedFlex(eventTitle, finalDate, finalTime, groupId, eventId)
                 layout: "vertical",
                 contents: [
                     { type: "text", text: "共編排程 定案通知", weight: "bold", size: "sm", color: "#1DB446" },
-                    { type: "text", text: eventTitle, weight: "bold", size: "xl", margin: "md" },
+                    { type: "text", text: eventTitle, weight: "bold", size: "xl", margin: "md", wrap: true },
                     { type: "text", text: dateTimeText, weight: "bold", size: "lg", margin: "md" },
                     { type: "text", text: "已由主揪拍板，點下方可查看活動。", wrap: true, color: "#666666", size: "sm", margin: "sm" },
                 ],
@@ -155,6 +155,15 @@ function setCors(res, req) {
 }
 
 exports.lineWebhook = functions.https.onRequest(async (req, res) => {
+    // 驗證 LINE 來源簽名，防止偽造 webhook
+    const signature = req.headers["x-line-signature"];
+    if (
+        !signature ||
+        !line.validateSignature(req.rawBody, process.env.CHANNEL_SECRET, signature)
+    ) {
+        return res.status(403).json({ error: "Invalid signature" });
+    }
+
     const client = getLineClient();
     const events = req.body.events || [];
     const results = await Promise.all(
@@ -183,7 +192,6 @@ exports.lineWebhook = functions.https.onRequest(async (req, res) => {
     res.json(results);
 });
 
-// 不再使用 pushMessage；保留 API 僅回傳成功，方便前端相容或日後改為「複製文字」流程
 exports.remindPendingUsers = functions.https.onRequest(async (req, res) => {
     setCors(res, req);
     if (req.method === "OPTIONS") return res.status(204).end();
@@ -198,10 +206,34 @@ exports.remindPendingUsers = functions.https.onRequest(async (req, res) => {
     if (!userId || !groupId || !eventId) return res.status(400).json({ error: "Missing required fields" });
     try {
         const db = getDb();
-        const eventSnap = await db.doc(`groups/${groupId}/events/${eventId}`).get();
+        const [eventSnap, groupSnap] = await Promise.all([
+            db.doc(`groups/${groupId}/events/${eventId}`).get(),
+            db.doc(`groups/${groupId}`).get(),
+        ]);
         if (!eventSnap.exists) return res.status(404).json({ error: "Event not found" });
+        if (!groupSnap.exists) return res.status(404).json({ error: "Group not found" });
         if (eventSnap.data().createdBy !== userId) return res.status(403).json({ error: "Only the event host can use this" });
-        return res.json({ success: true, sent: 0 });
+
+        const eventData = eventSnap.data();
+        const members = groupSnap.data().members || {};
+        const availabilities = eventData.availabilities || {};
+
+        // 篩選「尚未填寫 + 有 LINE 帳號（非虛擬成員）」的成員
+        const targetIds = Object.entries(members)
+            .filter(([uid, m]) => !m.isVirtual && (availabilities[uid] || []).length === 0)
+            .map(([uid]) => uid);
+
+        if (targetIds.length === 0) return res.json({ success: true, sent: 0 });
+
+        const client = getLineClient();
+        const flex = createRemindFillFlex(eventData.title || "活動", groupId, eventId);
+
+        const results = await Promise.allSettled(
+            targetIds.map((lineUserId) => client.pushMessage(lineUserId, flex))
+        );
+        const sent = results.filter((r) => r.status === "fulfilled").length;
+        const failed = results.filter((r) => r.status === "rejected").length;
+        return res.json({ success: true, sent, failed });
     } catch (err) {
         console.error("remindPendingUsers error", err);
         return res.status(500).json({ error: err.message || "Failed" });
@@ -222,10 +254,41 @@ exports.notifyEventFinalized = functions.https.onRequest(async (req, res) => {
     if (!userId || !groupId || !eventId) return res.status(400).json({ error: "Missing required fields" });
     try {
         const db = getDb();
-        const eventSnap = await db.doc(`groups/${groupId}/events/${eventId}`).get();
+        const [eventSnap, groupSnap] = await Promise.all([
+            db.doc(`groups/${groupId}/events/${eventId}`).get(),
+            db.doc(`groups/${groupId}`).get(),
+        ]);
         if (!eventSnap.exists) return res.status(404).json({ error: "Event not found" });
+        if (!groupSnap.exists) return res.status(404).json({ error: "Group not found" });
         if (eventSnap.data().createdBy !== userId) return res.status(403).json({ error: "Only the event host can use this" });
-        return res.json({ success: true, sent: 0 });
+
+        const eventData = eventSnap.data();
+        if (!eventData.finalDate) return res.status(400).json({ error: "Event has no final date" });
+
+        const members = groupSnap.data().members || {};
+
+        // 通知所有有 LINE 帳號（非虛擬成員）的成員
+        const targetIds = Object.entries(members)
+            .filter(([, m]) => !m.isVirtual)
+            .map(([uid]) => uid);
+
+        if (targetIds.length === 0) return res.json({ success: true, sent: 0 });
+
+        const client = getLineClient();
+        const flex = createFinalizedFlex(
+            eventData.title || "活動",
+            eventData.finalDate,
+            eventData.finalTime || "",
+            groupId,
+            eventId
+        );
+
+        const results = await Promise.allSettled(
+            targetIds.map((lineUserId) => client.pushMessage(lineUserId, flex))
+        );
+        const sent = results.filter((r) => r.status === "fulfilled").length;
+        const failed = results.filter((r) => r.status === "rejected").length;
+        return res.json({ success: true, sent, failed });
     } catch (err) {
         console.error("notifyEventFinalized error", err);
         return res.status(500).json({ error: err.message || "Failed" });
