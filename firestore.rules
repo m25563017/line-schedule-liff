@@ -1,0 +1,248 @@
+// firestore.rules  —— 【提案檔，尚未部署，也尚未寫進 firebase.json】
+//
+// 為什麼不寫進 firebase.json：package.json 的 `npm run deploy` 會跑 `firebase deploy`（全部一起部署），
+// 一旦 firebase.json 有 "firestore" 區塊，規則就會被連帶發佈。上線順序要先確認 LINE 登入換 token 能用，
+// 所以請在測試完成後，才手動加上  "firestore": { "rules": "firestore.rules" }。
+//
+// 這份規則依「前端現在實際怎麼讀寫」寫成（CreateGroup / EditGroup / JoinGroup / CreateEvent /
+// EditEvent / EventDetail / activityLog），不是理想設計。已知缺口都標在 【已知缺口】 區塊。
+//
+// 資料結構：
+//   groups/{groupId}                  name, coverUrl, createdBy, createdAt, memberIds[], members{uid:{displayName,pictureUrl,role,isVirtual}}
+//   groups/{groupId}/events/{eventId} title, targetMonths[], createdBy, createdAt, availabilities{uid:[日期]}, finalDate, finalTime
+//                                     （lastRemindPushAt、lastFinalizePushKey 只有後端 Function 會寫）
+//   groups/{groupId}/activityLogs/{logId}  action, actor, target, meta, createdAt
+
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ======== 共用判斷 ========
+
+    // 為什麼要看 sign_in_provider：匿名登入（只為了上傳封面）也算「已登入」，
+    // 但它的 uid 是隨機的，不是 LINE userId，不能拿來做寫入的身分。
+    // 只有 lineAuth 換出來的 custom token 才算真正的 LINE 使用者。
+    function isLineUser() {
+      return request.auth != null
+        && request.auth.token.firebase.sign_in_provider == 'custom';
+    }
+
+    function uid() {
+      return request.auth.uid;
+    }
+
+    function groupData(groupId) {
+      return get(/databases/$(database)/documents/groups/$(groupId)).data;
+    }
+
+    function isMember(groupId) {
+      return isLineUser() && uid() in groupData(groupId).memberIds;
+    }
+
+    function isGroupOwner(groupId) {
+      return isLineUser() && groupData(groupId).createdBy == uid();
+    }
+
+    // 與前端 canCreateEvent 一致：只有 admin、editor 能發起活動，viewer 只能看與填自己的空檔
+    function canCreateEvent(groupId) {
+      return isMember(groupId)
+        && groupData(groupId).members[uid()].role in ['admin', 'editor'];
+    }
+
+    // memberIds（陣列）與 members（物件）必須是同一批人，避免兩邊對不起來
+    function membersConsistent(d) {
+      return d.memberIds is list
+        && d.members is map
+        && d.memberIds.size() == d.members.size()
+        && d.memberIds.hasAll(d.members.keys())
+        && d.members.keys().hasAll(d.memberIds);
+    }
+
+    // ======== 群組 ========
+
+    match /groups/{groupId} {
+
+      // 訪客觀看：知道群組 ID 就能讀「這一個」群組（邀請連結、訪客預覽、認領身分頁都需要）。
+      // 但不能用 list 掃描所有群組，所以別人猜不到有哪些群組。
+      allow get: if true;
+
+      // 「我的群組」列表：只能查到自己在 memberIds 裡的群組（前端查詢條件剛好是 array-contains）
+      allow list: if isLineUser() && uid() in resource.data.memberIds;
+
+      allow create: if isLineUser() && validNewGroup();
+
+      // 群組擁有者改群組，或有人認領虛擬成員（見下方【已知缺口】）
+      allow update: if isLineUser() && (isOwnerEdit() || isClaimingVirtual());
+
+      allow delete: if isLineUser() && resource.data.createdBy == uid();
+
+      function validNewGroup() {
+        let d = request.resource.data;
+        return d.keys().hasOnly(['name', 'coverUrl', 'createdBy', 'createdAt', 'memberIds', 'members'])
+          && d.keys().hasAll(['name', 'coverUrl', 'createdBy', 'createdAt', 'memberIds', 'members'])
+          && d.name is string && d.name.size() >= 1 && d.name.size() <= 100
+          && d.coverUrl is string
+          && d.createdBy == uid()
+          && d.createdAt == request.time
+          && membersConsistent(d)
+          && d.memberIds.size() >= 2
+          && uid() in d.memberIds
+          && d.members[uid()].role == 'admin';
+      }
+
+      // 擁有者只能改這四個欄位；createdBy、createdAt 不能動，也不能把自己移出群組
+      function isOwnerEdit() {
+        let before = resource.data;
+        let after = request.resource.data;
+        return before.createdBy == uid()
+          && after.diff(before).affectedKeys().hasOnly(['name', 'coverUrl', 'members', 'memberIds'])
+          && after.name is string && after.name.size() >= 1 && after.name.size() <= 100
+          && membersConsistent(after)
+          && after.memberIds.size() >= 2
+          && uid() in after.memberIds;
+      }
+
+      // 【已知缺口 1：認領虛擬成員】
+      // 現在的認領是「前端把整份 members 重寫一遍」（JoinGroup.vue），規則無法保證它是對的，
+      // 只能盡量夾住：這次更新必須「剛好把某一個虛擬成員，換成我自己」，其他人一個字都不能動。
+      // 夾不住的部分（所以仍是缺口）：
+      //   a. 任何拿到邀請連結的人，都能認領「任何一個」虛擬成員（誰該認領哪個名額，系統沒有定義）。
+      //   b. displayName、pictureUrl 是前端自己填的，規則無法對照 LINE 真實資料。
+      //   c. 認領是兩段寫入（先改群組、再搬活動空檔），中間失敗會留下不一致，規則管不到。
+      // 【收緊方式】改成後端 Function `claimVirtualMember`（用 Admin SDK，驗 token、驗名額存在、
+      // 用交易一次改完群組與活動）。上線後把這個 isClaimingVirtual() 整個刪掉，
+      // 並把下方 events 的 isClaimMigration() 一起刪掉，群組 update 就只剩擁有者能改。
+      function isClaimingVirtual() {
+        let before = resource.data;
+        let after = request.resource.data;
+        // 被換掉的那個成員 id（舊名單有、新名單沒有的）
+        let dropped = before.memberIds.removeAll(after.memberIds);
+        return !(uid() in before.memberIds)
+          && after.diff(before).affectedKeys().hasOnly(['members', 'memberIds'])
+          && membersConsistent(after)
+          && after.memberIds.size() == before.memberIds.size()
+          && uid() in after.memberIds
+          && dropped.size() == 1
+          && before.memberIds.hasAll(after.memberIds.removeAll([uid()]))
+          && before.members[dropped[0]].isVirtual == true
+          && after.members.diff(before.members).affectedKeys().hasOnly([uid(), dropped[0]])
+          && after.members[uid()].isVirtual == false
+          && after.members[uid()].role == before.members[dropped[0]].role
+          && after.members[uid()].keys().hasOnly(['displayName', 'pictureUrl', 'role', 'isVirtual']);
+      }
+
+      // ======== 活動 ========
+
+      match /events/{eventId} {
+
+        // 訪客預覽要看活動與大家的空檔，所以和群組一樣：知道群組 ID 就能讀
+        allow read: if true;
+
+        allow create: if isLineUser() && canCreateEvent(groupId) && validNewEvent();
+
+        allow update: if isLineUser()
+          && !touchesServerFields()
+          && (isManagerUpdate(groupId) || isSelfFill(groupId) || isClaimMigration(groupId));
+
+        // 活動發起人或群組擁有者可以刪（也包含刪群組時一併清掉活動）
+        allow delete: if isLineUser()
+          && (resource.data.createdBy == uid() || isGroupOwner(groupId));
+
+        function validNewEvent() {
+          let d = request.resource.data;
+          return d.keys().hasOnly(['title', 'targetMonths', 'createdBy', 'createdAt', 'availabilities'])
+            && d.keys().hasAll(['title', 'targetMonths', 'createdBy', 'createdAt', 'availabilities'])
+            && d.title is string && d.title.size() >= 1 && d.title.size() <= 100
+            && d.targetMonths is list && d.targetMonths.size() >= 1 && d.targetMonths.size() <= 3
+            && d.createdBy == uid()
+            && d.createdAt == request.time
+            && d.availabilities.size() == 0;
+        }
+
+        // 這幾個欄位前端一律不准動：createdBy/createdAt 是身分依據，
+        // 後兩個是後端 Function 記錄「推播冷卻／定案已通知」用的，被改了就能繞過冷卻
+        function touchesServerFields() {
+          return request.resource.data.diff(resource.data).affectedKeys()
+            .hasAny(['createdBy', 'createdAt', 'lastRemindPushAt', 'lastFinalizePushKey']);
+        }
+
+        function changedKeys() {
+          return request.resource.data.diff(resource.data).affectedKeys();
+        }
+
+        function availabilitiesDiff() {
+          // 「清除資料」會把 availabilities 整個刪掉，所以要給預設值 {}，不然讀不到會讓整條規則出錯
+          return request.resource.data.get('availabilities', {})
+            .diff(resource.data.get('availabilities', {}));
+        }
+
+        // 定案後月曆鎖定（與前端「定案後成員無法再修改空檔」一致）
+        function isFinalized() {
+          return resource.data.get('finalDate', '') != '';
+        }
+
+        // 活動發起人、群組擁有者：可編輯活動、幫虛擬成員代填空檔、刪除。
+        // 但「定案日期／時間」只有活動發起人能寫（前端 canDecideFinalDate 的規則）。
+        function isManagerUpdate(groupId) {
+          let isEventOwner = resource.data.createdBy == uid();
+          return (isEventOwner || isGroupOwner(groupId))
+            && request.resource.data.title is string
+            && request.resource.data.title.size() >= 1
+            && request.resource.data.title.size() <= 100
+            && (isEventOwner || !changedKeys().hasAny(['finalDate', 'finalTime']));
+        }
+
+        // 一般成員（含 viewer）：只能改「自己」的空檔，且尚未定案
+        function isSelfFill(groupId) {
+          return isMember(groupId)
+            && changedKeys().hasOnly(['availabilities'])
+            && availabilitiesDiff().affectedKeys().hasOnly([uid()])
+            && !isFinalized();
+        }
+
+        // 【已知缺口 2：認領時搬空檔】
+        // JoinGroup 認領後，會「寫入自己的空檔 + 刪掉原虛擬成員的空檔」。
+        // 規則看不出被刪的 key 是不是「剛被認領掉的那個」，只能限制：
+        // 只動 availabilities、只新增/修改自己的 key、最多刪 1 個別人的 key。
+        // 最壞情況：成員能順手刪掉另一個人的空檔（一次一筆）。
+        // 改成 claimVirtualMember 後端函式後，整個函式刪掉即可。
+        function isClaimMigration(groupId) {
+          return isMember(groupId)
+            && changedKeys().hasOnly(['availabilities'])
+            && availabilitiesDiff().addedKeys().hasOnly([uid()])
+            && availabilitiesDiff().changedKeys().hasOnly([uid()])
+            && availabilitiesDiff().removedKeys().size() == 1;
+        }
+      }
+
+      // ======== 動作紀錄 ========
+
+      match /activityLogs/{logId} {
+
+        // 【已知缺口 3：訪客也讀得到動作紀錄】
+        // GroupDetail 載入時一律會讀紀錄（包含訪客），所以先對齊「知道群組 ID 就能讀」。
+        // 想收緊成「只有成員能讀」：把下一行改成 `isMember(groupId)`，
+        // 並同時修改 GroupDetail.vue，訪客模式不要去讀 activityLogs，否則訪客頁會跳「讀取失敗」。
+        allow read: if true;
+
+        // 只有成員能寫，且 actor 一定是自己（不能假冒別人的動作）
+        allow create: if isMember(groupId)
+          && request.resource.data.keys().hasOnly(['action', 'actor', 'target', 'meta', 'createdAt'])
+          && request.resource.data.keys().hasAll(['action', 'actor', 'createdAt'])
+          && request.resource.data.actor.userId == uid()
+          && request.resource.data.createdAt == request.time;
+
+        // 紀錄寫了就不能改
+        allow update: if false;
+
+        // 只有刪群組時（擁有者）才會連帶清掉
+        allow delete: if isGroupOwner(groupId);
+      }
+    }
+
+    // 其他路徑一律拒絕
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
