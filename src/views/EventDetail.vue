@@ -23,8 +23,14 @@ import FLEX_HERO_PLACEHOLDER_ASSET from "@/assets/img/800x400.png";
 import FLEX_AVATAR_PLACEHOLDER_ASSET from "@/assets/img/80x80.png";
 
 // 將本地打包後的相對路徑，結合當前網站的網域，轉換成完整的 HTTPS 絕對網址
-const FLEX_HERO_PLACEHOLDER = new URL(FLEX_HERO_PLACEHOLDER_ASSET, window.location.origin).href;
-const FLEX_AVATAR_PLACEHOLDER = new URL(FLEX_AVATAR_PLACEHOLDER_ASSET, window.location.origin).href;
+const FLEX_HERO_PLACEHOLDER = new URL(
+    FLEX_HERO_PLACEHOLDER_ASSET,
+    window.location.origin,
+).href;
+const FLEX_AVATAR_PLACEHOLDER = new URL(
+    FLEX_AVATAR_PLACEHOLDER_ASSET,
+    window.location.origin,
+).href;
 
 const route = useRoute();
 const userProfile = inject("userProfile");
@@ -318,7 +324,6 @@ const confirmFinalDate = async (payload) => {
 
         // 靜默推播定案通知給所有成員的 LINE DM（失敗不影響主流程）
         callNotifyEventFinalized({
-            userId: userProfile.value?.userId,
             groupId,
             eventId,
         }).catch((e) => console.warn("定案通知推播失敗", e));
@@ -555,19 +560,23 @@ async function copyToClipboard(text, successMessage) {
 }
 
 async function shareRemindToLine() {
-    // 靜默推播催填通知給各待填成員的 LINE DM（失敗不影響主流程）
-    if (userProfile.value?.userId) {
-        callRemindPendingUsers({
-            userId: userProfile.value.userId,
-            groupId,
-            eventId,
-        }).catch((e) => console.warn("催填推播失敗", e));
-    }
     const text = getRemindText();
+    // 為什麼先開選擇聊天室、再推播：原本一按就先推播，使用者在選擇畫面按取消，
+    // 訊息額度也已經燒掉了。現在取消就什麼都不送。
+    const pushRemindDm = () => {
+        // 靜默推播催填通知給各待填成員的 LINE DM（失敗不影響主流程）
+        if (userProfile.value?.userId) {
+            callRemindPendingUsers({ groupId, eventId }).catch((e) =>
+                console.warn("催填推播失敗", e),
+            );
+        }
+    };
     try {
         const sent = await shareViaLineShareTargetPicker([
             { type: "text", text },
         ]);
+        if (sent === false) return; // 使用者取消選擇，不推播
+        pushRemindDm();
         if (sent === true) {
             $notify.alert({
                 title: "系統通知",
@@ -1078,12 +1087,6 @@ const saveChanges = async () => {
 @keyframes slideUp {
     from {
         transform: translateY(100%);
-    }
-    to {
-        transform: translateY(0);
-    }
-}
-</style>
     }
     to {
         transform: translateY(0);

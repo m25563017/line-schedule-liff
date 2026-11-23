@@ -3,6 +3,7 @@ import { ref, onMounted, provide, watch, computed } from "vue";
 import liff from "@line/liff";
 import { useNotify } from "@pieda/core";
 import { LIFF_ID } from "./config/liff";
+import { signInFirebaseWithLine } from "./utils/firebase";
 import { lineProfileRef } from "./lineProfile";
 import defaultAvatar from "@/assets/img/default-avatar.png";
 
@@ -76,6 +77,26 @@ onMounted(async () => {
 
         if (liff.isLoggedIn()) {
             profile.value = await liff.getProfile();
+
+            // 用 LINE 的 ID token 換 Firebase 身分，要等它完成才顯示畫面：
+            // 之後 Firestore 規則靠這個身分放行，若畫面先載入、登入還沒好，
+            // 頁面一開始的讀取會被規則擋下。曾登入過的裝置 Firebase 會記住身分，
+            // 幾乎是立刻完成，只有第一次登入需要等後端換 token。
+            // 失敗不擋使用者進入（只是需要身分的操作會被拒絕）。
+            const idToken = liff.getIDToken();
+            if (idToken) {
+                try {
+                    await signInFirebaseWithLine({
+                        idToken,
+                        lineUserId: profile.value.userId,
+                    });
+                } catch (e) {
+                    console.warn("Firebase 登入失敗", e);
+                }
+            } else {
+                // 取不到代表 LIFF 沒勾 openid scope，要到 LINE Developers 後台開
+                console.warn("取不到 LINE ID token，請確認 LIFF 已啟用 openid scope");
+            }
         }
         // 未登入仍可使用（訪客／機器人連結）；需加入或編輯時再呼叫 loginLine()
         isLiffReady.value = true;
