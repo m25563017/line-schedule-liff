@@ -10,7 +10,7 @@
         "deploy": "npm run build && firebase deploy"
     },
     "dependencies": {
-        "@line/liff": "^2.27.3",
+        "@line/liff": "^2.32.0",
         "@pieda/core": "^0.9.0",
         "@tailwindcss/vite": "^4.1.18",
         "date-fns": "^4.1.0",
