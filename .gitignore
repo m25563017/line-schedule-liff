@@ -25,3 +25,15 @@ CLAUDE.md
 *.sln
 *.sw?
 *.env
+
+
+CLAUDE.local.md
+docs/agents/
+docs/adr/
+GLOSSARY.md
+.scratch/
+
+# 本機工具與部署快取
+.claude/
+claude.exe.lnk
+.firebase/
