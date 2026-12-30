@@ -1,8 +1,7 @@
-// firestore.rules  —— 【提案檔，尚未部署，也尚未寫進 firebase.json】
+// firestore.rules  —— 發布方式：到 Firebase 主控台的 Firestore「規則」分頁貼上整份並發布。
 //
 // 為什麼不寫進 firebase.json：package.json 的 `npm run deploy` 會跑 `firebase deploy`（全部一起部署），
-// 一旦 firebase.json 有 "firestore" 區塊，規則就會被連帶發佈。上線順序要先確認 LINE 登入換 token 能用，
-// 所以請在測試完成後，才手動加上  "firestore": { "rules": "firestore.rules" }。
+// 一旦 firebase.json 有 "firestore" 區塊，改到一半、還沒測過的規則也會被連帶發佈。
 //
 // 這份規則依「前端現在實際怎麼讀寫」寫成（CreateGroup / EditGroup / JoinGroup / CreateEvent /
 // EditEvent / EventDetail / activityLog），不是理想設計。已知缺口都標在 【已知缺口】 區塊。
@@ -202,16 +201,18 @@ service cloud.firestore {
 
         // 【已知缺口 2：認領時搬空檔】
         // JoinGroup 認領後，會「寫入自己的空檔 + 刪掉原虛擬成員的空檔」。
-        // 規則看不出被刪的 key 是不是「剛被認領掉的那個」，只能限制：
-        // 只動 availabilities、只新增/修改自己的 key、最多刪 1 個別人的 key。
-        // 最壞情況：成員能順手刪掉另一個人的空檔（一次一筆）。
+        // 只動 availabilities、只新增/修改自己的 key、最多刪 1 個別人的 key，
+        // 而且被刪的人必須已經不在 memberIds（認領時群組會先更新，虛擬成員已移出名單），
+        // 否則任何成員都能藉這條路把現任成員的空檔一筆一筆刪光，定案後也擋不住。
+        // 剩下的縫：已退出成員留下的空檔，其他成員刪得掉。
         // 改成 claimVirtualMember 後端函式後，整個函式刪掉即可。
         function isClaimMigration(groupId) {
           return isMember(groupId)
             && changedKeys().hasOnly(['availabilities'])
             && availabilitiesDiff().addedKeys().hasOnly([uid()])
             && availabilitiesDiff().changedKeys().hasOnly([uid()])
-            && availabilitiesDiff().removedKeys().size() == 1;
+            && availabilitiesDiff().removedKeys().size() == 1
+            && !availabilitiesDiff().removedKeys().hasAny(groupData(groupId).memberIds);
         }
       }
 
