@@ -10,7 +10,7 @@
 
 - **群組**：可設定名稱、封面圖與成員（含虛擬成員，供之後認領）。
 - **活動**：每個群組可有多個活動，每個活動有標題與可選月份範圍（最多 3 個月），成員在月曆上勾選空檔。
-- **主揪**：可代填虛擬成員空檔、決定活動日期與時間；定案前會提醒尚有成員未填寫。不需將機器人加入 LINE 群組。提醒與定案通知透過 LIFF **分享目標選擇器**（`shareTargetPicker`）由主揪選擇聊天室發出；不支援時會改為**複製文字**到剪貼簿。機器人 Webhook 僅負責加好友／收到訊息時回覆「打開排程」引導進 LIFF。
+- **主揪**：可代填虛擬成員空檔、決定活動日期與時間；定案前會提醒尚有成員未填寫。不需將機器人加入 LINE 群組。提醒與定案通知透過 LIFF **分享目標選擇器**（`shareTargetPicker`）由主揪選擇聊天室發出（不支援時改為**複製文字**到剪貼簿），同時由後端以 LINE Push 私訊成員。機器人 Webhook 僅負責加好友／收到訊息時回覆「打開排程」引導進 LIFF。
 - **邀請**：產生專屬加入連結，可複製或一鍵分享 LINE 邀請卡片。
 - **月曆**：以月為單位切換、顯示臺灣假日，點選日期可查看該日誰有空。
 - **使用教學**：群組列表可開啟圖文步驟說明（輪播）；網址 `#/help` 會導向列表並帶出教學。
@@ -25,12 +25,12 @@
 
 | 類別       | 功能                                                                                                             |
 | ---------- | ---------------------------------------------------------------------------------------------------------------- |
-| 登入       | LINE LIFF 登入、開發模式模擬帳號                                                                                 |
+| 登入       | LINE LIFF 登入（換發 Firebase 身分）、開發模式模擬帳號                                                                                 |
 | 群組       | 建立、列表、詳情、編輯（名稱／封面／成員）、刪除、邀請連結、LINE 分享卡片                                        |
 | 成員       | 虛擬成員預先建立、邀請連結加入並認領身分、權限（admin／editor／viewer）、移除成員                                |
 | 活動       | 發起活動（標題與月份範圍）、活動詳情、編輯（標題／月份／清除資料）、刪除活動                                     |
 | 排程       | 月曆選日期填寫空檔、主揪代填、查看每日可參加名單、Top 3 推薦日期、定案（可選 24 小時制時間或僅日期）、定案後鎖定 |
-| 提醒／分享 | 主揪透過 LIFF 分享至聊天室（提醒文字或定案 Flex）；不支援時改複製文字                                            |
+| 提醒／分享 | 主揪透過 LIFF 分享至聊天室（提醒文字或定案 Flex）、不支援時改複製文字；後端同步 Push 私訊成員                                            |
 | 其他       | 台灣假日標示、封面圖上傳（Firebase Storage）、群組動作紀錄                                                       |
 
 ---
@@ -38,13 +38,13 @@
 ## 技術棧
 
 - **前端**：Vue 3、Vue Router（Hash 模式）、Vite 7、Tailwind CSS 4、LINE LIFF、@pieda/core（通知）、Swiper（教學輪播）、date-fns
-- **後端與資料**：Firebase（Firestore、Storage、Functions、Anonymous Auth）、LINE Messaging API（Webhook 回覆與引導）
+- **後端與資料**：Firebase（Firestore、Storage、Functions、Auth）、LINE Messaging API（Webhook 回覆、Push 通知）
 
 ---
 
 ## 環境需求
 
-- **前端**：Node.js 18 以上（建議與 Vite 7 相容版本）
+- **前端**：Node.js 20.19 以上或 22.12 以上（Vite 7 的要求）
 - **Cloud Functions**：Node.js 24（見 `functions/package.json` 的 `engines`）
 - npm 或相容套件管理工具
 
@@ -66,7 +66,7 @@ npm run build
 npm run preview
 ```
 
-開發模式下會使用模擬帳號，無需 LINE 登入即可操作介面。
+開發模式下會使用模擬帳號，無需 LINE 登入即可瀏覽介面。模擬帳號沒有 LINE ID token，受 Firestore 規則限制，無法寫入資料或列出「我的群組」。
 
 ### LIFF 與設定
 
@@ -91,13 +91,29 @@ cd functions
 npm install
 ```
 
-在 `functions` 目錄建立 `.env`，填入 `CHANNEL_ACCESS_TOKEN`、`CHANNEL_SECRET`；若要覆寫 LIFF ID 可設定 `LIFF_ID`。部署：
+在 `functions` 目錄建立 `.env`，填入 `CHANNEL_ACCESS_TOKEN`、`CHANNEL_SECRET`；若要覆寫 LIFF ID 可設定 `LIFF_ID`。其他選填項目：
+
+| 變數                    | 用途                                                     |
+| ----------------------- | -------------------------------------------------------- |
+| `LINE_LOGIN_CHANNEL_ID` | 驗證 ID token 用的 Channel ID，預設取 `LIFF_ID` 的前半段 |
+| `ALLOWED_ORIGINS`       | 額外允許呼叫 Function 的網站來源（逗號分隔）             |
+| `MAX_PUSH_RECIPIENTS`   | 單次 Push 人數上限，預設 20；超過就整批不送              |
+| `PUSH_DISABLED`         | 設為 `true` 可暫停所有 Push                                |
+
+部署：
 
 ```bash
 firebase deploy --only functions
 ```
 
-`functions/index.js` 另匯出 `remindPendingUsers`、`notifyEventFinalized` 為 HTTP 端點（目前為相容用簡化實作，實際提醒與定案分享由前端 LIFF 完成）。若日後改為由伺服器推送，可再串接這類端點。
+`functions/index.js` 匯出的 HTTP 端點：
+
+- `lineWebhook`：驗證 LINE 簽章後回覆「打開排程」按鈕
+- `lineAuth`：用 LINE ID token 換 Firebase custom token
+- `remindPendingUsers`：私訊尚未填寫的成員（同一活動 10 分鐘冷卻）
+- `notifyEventFinalized`：私訊定案日期（同樣內容只通知一次）
+
+Firestore 規則：`firestore.rules` 刻意沒寫進 `firebase.json`，避免部署時被連帶發佈。修改後要到 Firebase 主控台的 Firestore「規則」分頁貼上並發布。
 
 ---
 
@@ -113,9 +129,9 @@ firebase deploy --only functions
 
 ## 已知限制與可加強項目
 
-- **Webhook**：請求未實作 LINE 簽章驗證，建議補上以提升安全性。
+- **權限**：拿到邀請連結的人可以認領任一虛擬成員；知道群組 ID 就能讀取該群組資料。其他缺口見 `firestore.rules` 的註解。
 - **活動內容**：已定案時間為簡化選項；尚無完整備註、地點欄位或活動說明區塊，可於詳情／編輯頁擴充。
-- **通知**：不依賴付費 LINE Push；無活動日前一天等伺服器排程提醒。
+- **通知**：Push 會消耗官方帳號的每月訊息額度；無活動日前一天等伺服器排程提醒。
 - **體驗**：網路或 Firestore 錯誤時尚無完整重試或離線暫存；無群組／活動搜尋與深色模式；無法匯出空檔統計或定案結果為圖片檔。
 
 ---
